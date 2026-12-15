@@ -6,6 +6,7 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
+import argparse
 import csv
 import glob
 import io
@@ -218,7 +219,7 @@ def draw_battery_icon(draw, x, y, pct, color=55):
         draw.rectangle([(x + 3, y + 3), (x + 3 + inner_w, y + h - 3)], fill=color)
 
 
-def render_menu_png(battery_pct=None):
+def render_menu_png(battery_pct=None, output_path=None):
     rows = fetch_menu_rows()
 
     img = Image.new("L", (WIDTH, HEIGHT), 255)
@@ -334,11 +335,13 @@ def render_menu_png(battery_pct=None):
     img.save(buf, format="PNG")
     png_bytes = buf.getvalue()
 
+    target_path = output_path or os.path.join(BASE_DIR, "latest_menu.png")
     try:
-        with open(os.path.join(BASE_DIR, "latest_menu.png"), "wb") as f:
+        with open(target_path, "wb") as f:
             f.write(png_bytes)
     except OSError:
-        pass
+        if output_path is not None:
+            raise
     return png_bytes
 
 
@@ -382,5 +385,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"菜谱服务已启动！预览地址：http://localhost:{PORT}/menu.png?force=1&bat=85")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    parser = argparse.ArgumentParser(description="Kindle 本周菜谱渲染服务")
+    parser.add_argument("--once", action="store_true", help="仅渲染一次菜谱图片并退出（适用于定时任务 / GitHub Actions）")
+    parser.add_argument("--output", default=None, help="配合 --once 使用的输出 PNG 路径（默认写入 latest_menu.png）")
+    parser.add_argument("--bat", type=int, default=None, help="配合 --once 使用的可选电量百分比 (0-100)")
+    args = parser.parse_args()
+
+    if args.once:
+        bat = max(0, min(100, args.bat)) if args.bat is not None else None
+        out = args.output or os.path.join(BASE_DIR, "latest_menu.png")
+        render_menu_png(battery_pct=bat, output_path=out)
+        print(f"已生成菜谱图片：{out}")
+    else:
+        print(f"菜谱服务已启动！预览地址：http://localhost:{PORT}/menu.png?force=1&bat=85")
+        ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

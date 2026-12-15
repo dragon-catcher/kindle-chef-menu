@@ -1,0 +1,74 @@
+name: Render Kindle Menu
+
+on:
+  schedule:
+    # 每 30 分钟运行一次（避开整点高峰排队）
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "menu_server.py"
+      - ".github/workflows/render-menu.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render-kindle-menu
+  cancel-in-progress: false
+
+env:
+  # 与本地一致的时区（用于“今天”高亮和右上角更新时间）
+  TZ: America/Los_Angeles
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Cache LXGW WenKai font
+        uses: actions/cache@v4
+        with:
+          path: fonts/LXGWWenKai-Medium.ttf
+          key: lxgw-wenkai-v1.530
+
+      - name: Download LXGW WenKai font if missing
+        run: |
+          if [ ! -f fonts/LXGWWenKai-Medium.ttf ]; then
+            mkdir -p fonts
+            curl -fsSL -o fonts/LXGWWenKai-Medium.ttf \
+              "https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-Medium.ttf"
+          fi
+
+      - name: Render menu PNG
+        run: python menu_server.py --once --output /tmp/latest_menu.png
+
+      - name: Publish image to menu-image branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -rf /tmp/menu-image-repo
+          mkdir -p /tmp/menu-image-repo
+          cp /tmp/latest_menu.png /tmp/menu-image-repo/latest_menu.png
+          cd /tmp/menu-image-repo
+          git init
+          git checkout --orphan menu-image
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest_menu.png
+          git commit -m "Update menu image ($(date '+%Y-%m-%d %H:%M %Z'))"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin menu-image
