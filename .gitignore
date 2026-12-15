@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Custom font files (keep locally in fonts/, excluded from Git)
+fonts/*.ttf
+fonts/*.otf
+fonts/*.ttc
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
