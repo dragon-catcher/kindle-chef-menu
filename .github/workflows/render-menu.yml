@@ -2,8 +2,9 @@ name: Render Kindle Menu
 
 on:
   schedule:
-    # 每 30 分钟运行一次（避开整点高峰排队）
-    - cron: "7,37 * * * *"
+    # 每 30 分钟运行一次；跳过太平洋时间全年恒处于 01:00-07:00 的 UTC 09-13 点
+    # 其余边界小时由下方时区检查步骤精确按 America/Los_Angeles (01:00-07:00) 自动适配冬/夏令时
+    - cron: "7,37 0-8,14-23 * * *"
   workflow_dispatch:
   push:
     branches:
@@ -20,32 +21,49 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 与本地一致的时区（用于“今天”高亮和右上角更新时间）
+  # 与本地一致的时区（用于夜间休眠判断、“今天”高亮和右上角更新时间）
   TZ: America/Los_Angeles
 
 jobs:
   render:
     runs-on: ubuntu-latest
     steps:
+      - name: Check Pacific quiet hours (01:00-07:00)
+        id: window
+        run: |
+          HOUR=$(date +%-H)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$HOUR" -ge 1 ] && [ "$HOUR" -lt 7 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Quiet hours in America/Los_Angeles ($(date '+%H:%M %Z')), skipping scheduled render."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "Active window in America/Los_Angeles ($(date '+%H:%M %Z')), proceeding."
+          fi
+
       - name: Checkout repository
+        if: steps.window.outputs.skip != 'true'
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: steps.window.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
 
       - name: Install Python dependencies
+        if: steps.window.outputs.skip != 'true'
         run: pip install -r requirements.txt
 
       - name: Cache LXGW WenKai font
+        if: steps.window.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: fonts/LXGWWenKai-Medium.ttf
           key: lxgw-wenkai-v1.530
 
       - name: Download LXGW WenKai font if missing
+        if: steps.window.outputs.skip != 'true'
         run: |
           if [ ! -f fonts/LXGWWenKai-Medium.ttf ]; then
             mkdir -p fonts
@@ -54,9 +72,11 @@ jobs:
           fi
 
       - name: Render menu PNG
+        if: steps.window.outputs.skip != 'true'
         run: python menu_server.py --once --reserve-bat --output /tmp/latest_menu.png
 
       - name: Publish image to menu-image branch
+        if: steps.window.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -21,7 +21,8 @@
 
 工作流文件位于 `.github/workflows/render-menu.yml`：
 
-- **自动更新**：每 30 分钟自动运行一次（`7,37 * * * *`），并按 `America/Los_Angeles` 时区渲染日期与当日高亮。
+- **自动更新**：每 30 分钟自动运行一次（`America/Los_Angeles` 太平洋时间 **01:00–07:00 夜间休眠不运行**，自动适配冬/夏令时），并按太平洋时区渲染日期与当日高亮。
+- **Kindle 端脚本**（`kindle/menu_auto.sh`）：每小时唤醒拉图并在右上角通过 `fbink` 实时叠加矢量电池图标与电量百分比；太平洋时间 **01:00–07:00 夜间深度休眠**，直接一觉睡到 **07:10** 再唤醒拉取早间新图。
 - **手动立即更新**：改完 Google Sheets 后，可在 GitHub 仓库的 **Actions → Render Kindle Menu → Run workflow** 一键立即刷新。
 - **图片固定下载地址**（仅保留最新单次提交，不膨胀 `main` 分支历史）：
 

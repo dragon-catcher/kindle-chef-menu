@@ -12,6 +12,9 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 URL="https://raw.githubusercontent.com/dragon-catcher/kindle-chef-menu/menu-image/latest_menu.png"
 SLEEP_SEC=3600
+QUIET_START_HOUR=1   # 美国太平洋时间 01:00 开始夜间休眠
+QUIET_END_HOUR=7     # 美国太平洋时间 07:00 结束夜间休眠
+WAKE_MORNING_MIN=10  # 早上 07:10 唤醒（错开云端 07:07 首次出图）
 FBINK="/mnt/us/libkh/bin/fbink"
 BAT_FONT="/mnt/us/libkh/LXGWWenKai-Medium.ttf"
 TMP_IMG="/tmp/menu_new.png"
@@ -26,6 +29,49 @@ echo $$ > "$PIDFILE"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG"
+}
+
+strip_zero() {
+    case "$1" in
+        0?) echo "${1#0}" ;;
+        *)  echo "$1" ;;
+    esac
+}
+
+is_quiet_now() {
+    CUR_H=$(strip_zero "$(date +%H)")
+    [ "$CUR_H" -ge "$QUIET_START_HOUR" ] && [ "$CUR_H" -lt "$QUIET_END_HOUR" ]
+}
+
+calc_sleep_seconds() {
+    CUR_H=$(strip_zero "$(date +%H)")
+    CUR_M=$(strip_zero "$(date +%M)")
+    CUR_S=$(strip_zero "$(date +%S)")
+    CUR_SEC=$(( CUR_H * 3600 + CUR_M * 60 + CUR_S ))
+    QUIET_START_SEC=$(( QUIET_START_HOUR * 3600 ))
+    QUIET_END_SEC=$(( QUIET_END_HOUR * 3600 ))
+    MORNING_WAKE_SEC=$(( QUIET_END_HOUR * 3600 + WAKE_MORNING_MIN * 60 ))
+
+    if [ "$CUR_SEC" -ge "$QUIET_START_SEC" ] && [ "$CUR_SEC" -lt "$QUIET_END_SEC" ]; then
+        SLEEP_OUT=$(( MORNING_WAKE_SEC - CUR_SEC ))
+    else
+        NEXT_SEC=$(( CUR_SEC + SLEEP_SEC ))
+        if [ "$NEXT_SEC" -ge "$QUIET_START_SEC" ] && [ "$NEXT_SEC" -lt "$QUIET_END_SEC" ]; then
+            SLEEP_OUT=$(( MORNING_WAKE_SEC - CUR_SEC ))
+        elif [ "$NEXT_SEC" -ge 86400 ]; then
+            NEXT_MOD=$(( NEXT_SEC - 86400 ))
+            if [ "$NEXT_MOD" -ge "$QUIET_START_SEC" ] && [ "$NEXT_MOD" -lt "$QUIET_END_SEC" ]; then
+                SLEEP_OUT=$(( 86400 + MORNING_WAKE_SEC - CUR_SEC ))
+            else
+                SLEEP_OUT="$SLEEP_SEC"
+            fi
+        else
+            SLEEP_OUT="$SLEEP_SEC"
+        fi
+    fi
+
+    [ "$SLEEP_OUT" -lt 60 ] && SLEEP_OUT=60
+    echo "$SLEEP_OUT"
 }
 
 get_battery() {
@@ -134,42 +180,46 @@ while true; do
 
     turn_off_frontlight
 
-    lipc-set-prop com.lab126.wifid enable 1 2>/dev/null
-    i=0
-    CONNECTED=0
-    while [ "$i" -lt 35 ]; do
-        STATE=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
-        if [ "$STATE" = "CONNECTED" ]; then
-            CONNECTED=1
-            break
-        fi
-        sleep 1
-        i=$((i + 1))
-    done
-    BAT=$(get_battery)
-    log "WiFi connected=$CONNECTED (waited ${i}s), battery=${BAT}%"
-
-    if [ "$CONNECTED" -eq 1 ]; then
-        sleep 2
-        rm -f "$TMP_IMG"
-        FETCH_URL="${URL}?t=$(date +%s)"
-        RC=1
-        if command -v curl >/dev/null 2>&1; then
-            curl -fsSL -k --connect-timeout 15 --max-time 30 -o "$TMP_IMG" "$FETCH_URL"
-            RC=$?
-        else
-            wget --no-check-certificate -q -O "$TMP_IMG" "$FETCH_URL"
-            RC=$?
-        fi
-        if [ "$RC" -eq 0 ] && [ -s "$TMP_IMG" ]; then
-            cp "$TMP_IMG" "$LAST_IMG"
-            draw_menu_with_battery "$LAST_IMG" "$BAT"
-            log "Menu refreshed OK (bat=${BAT}%)"
-        else
-            log "Fetch failed (rc=$RC), keeping cached menu"
-        fi
+    if is_quiet_now; then
+        log "Quiet hours (${QUIET_START_HOUR}:00-${QUIET_END_HOUR}:00), skipping WiFi & refresh"
     else
-        log "WiFi timeout, keeping cached menu"
+        lipc-set-prop com.lab126.wifid enable 1 2>/dev/null
+        i=0
+        CONNECTED=0
+        while [ "$i" -lt 35 ]; do
+            STATE=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
+            if [ "$STATE" = "CONNECTED" ]; then
+                CONNECTED=1
+                break
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+        BAT=$(get_battery)
+        log "WiFi connected=$CONNECTED (waited ${i}s), battery=${BAT}%"
+
+        if [ "$CONNECTED" -eq 1 ]; then
+            sleep 2
+            rm -f "$TMP_IMG"
+            FETCH_URL="${URL}?t=$(date +%s)"
+            RC=1
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL -k --connect-timeout 15 --max-time 30 -o "$TMP_IMG" "$FETCH_URL"
+                RC=$?
+            else
+                wget --no-check-certificate -q -O "$TMP_IMG" "$FETCH_URL"
+                RC=$?
+            fi
+            if [ "$RC" -eq 0 ] && [ -s "$TMP_IMG" ]; then
+                cp "$TMP_IMG" "$LAST_IMG"
+                draw_menu_with_battery "$LAST_IMG" "$BAT"
+                log "Menu refreshed OK (bat=${BAT}%)"
+            else
+                log "Fetch failed (rc=$RC), keeping cached menu"
+            fi
+        else
+            log "WiFi timeout, keeping cached menu"
+        fi
     fi
 
     lipc-set-prop com.lab126.wifid enable 0 2>/dev/null
@@ -177,14 +227,15 @@ while true; do
     sync
     sleep 1
 
+    SLEEP_FOR=$(calc_sleep_seconds)
     if [ -n "$RTC" ]; then
         NOW=$(date +%s)
-        WAKE_AT=$((NOW + SLEEP_SEC))
+        WAKE_AT=$((NOW + SLEEP_FOR))
         echo 0 > "$RTC" 2>/dev/null
         echo "$WAKE_AT" > "$RTC" 2>/dev/null
         ALARM_CHECK=$(cat "$RTC" 2>/dev/null)
         if [ -n "$ALARM_CHECK" ] && [ "$ALARM_CHECK" != "0" ]; then
-            log "Suspending until $WAKE_AT (now=$NOW)"
+            log "Suspending for ${SLEEP_FOR}s until $WAKE_AT (now=$NOW)"
             sync
             echo mem > /sys/power/state
             AFTER=$(date +%s)
@@ -194,10 +245,10 @@ while true; do
                 break
             fi
         else
-            log "RTC alarm verify failed, fallback to sleep"
-            sleep "$SLEEP_SEC"
+            log "RTC alarm verify failed, fallback to sleep ${SLEEP_FOR}s"
+            sleep "$SLEEP_FOR"
         fi
     else
-        sleep "$SLEEP_SEC"
+        sleep "$SLEEP_FOR"
     fi
 done
