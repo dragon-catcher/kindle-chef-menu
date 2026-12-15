@@ -54,7 +54,7 @@ jobs:
           fi
 
       - name: Render menu PNG
-        run: python menu_server.py --once --output /tmp/latest_menu.png
+        run: python menu_server.py --once --reserve-bat --output /tmp/latest_menu.png
 
       - name: Publish image to menu-image branch
         env:

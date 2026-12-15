@@ -219,7 +219,7 @@ def draw_battery_icon(draw, x, y, pct, color=55):
         draw.rectangle([(x + 3, y + 3), (x + 3 + inner_w, y + h - 3)], fill=color)
 
 
-def render_menu_png(battery_pct=None, output_path=None):
+def render_menu_png(battery_pct=None, output_path=None, reserve_bat_space=False):
     rows = fetch_menu_rows()
 
     img = Image.new("L", (WIDTH, HEIGHT), 255)
@@ -245,7 +245,7 @@ def render_menu_png(battery_pct=None, output_path=None):
     right_cursor = WIDTH - margin_x
     meta_y = top_y + 26
 
-    # 右上角：如果收到了电量，先画在最右侧
+    # 右上角：如果收到了电量，先画在最右侧；或者为 Kindle 端 fbink 叠加预留同样宽度的空白区域
     if battery_pct is not None:
         low = battery_pct <= 20
         bat_color = 0 if low else 65
@@ -260,6 +260,9 @@ def render_menu_png(battery_pct=None, output_path=None):
         draw_battery_icon(draw, right_cursor, meta_y + 6, battery_pct, color=bat_color)
         # 与日期之间的间距
         right_cursor -= 22
+    elif reserve_bat_space:
+        # 为 Kindle 端 fbink 实时叠加电池图标 + 百分比预留右侧 138px 空间 (x=894..1032)
+        right_cursor -= 138
 
     meta_w = int(font_meta.getlength(meta_str))
     draw.text((right_cursor - meta_w, meta_y), meta_str, fill=95, font=font_meta)
@@ -389,12 +392,13 @@ if __name__ == "__main__":
     parser.add_argument("--once", action="store_true", help="仅渲染一次菜谱图片并退出（适用于定时任务 / GitHub Actions）")
     parser.add_argument("--output", default=None, help="配合 --once 使用的输出 PNG 路径（默认写入 latest_menu.png）")
     parser.add_argument("--bat", type=int, default=None, help="配合 --once 使用的可选电量百分比 (0-100)")
+    parser.add_argument("--reserve-bat", action="store_true", help="配合 --once 使用，右上角为 Kindle 端 fbink 叠加电量预留空白")
     args = parser.parse_args()
 
     if args.once:
         bat = max(0, min(100, args.bat)) if args.bat is not None else None
         out = args.output or os.path.join(BASE_DIR, "latest_menu.png")
-        render_menu_png(battery_pct=bat, output_path=out)
+        render_menu_png(battery_pct=bat, output_path=out, reserve_bat_space=args.reserve_bat)
         print(f"已生成菜谱图片：{out}")
     else:
         print(f"菜谱服务已启动！预览地址：http://localhost:{PORT}/menu.png?force=1&bat=85")
