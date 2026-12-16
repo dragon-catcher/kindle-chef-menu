@@ -22,6 +22,39 @@ TMP_IMG="/tmp/menu_new.png"
 LAST_IMG="/mnt/us/menu_last.png"
 LOG="/mnt/us/menu_auto.log"
 PIDFILE="/tmp/menu_auto.pid"
+PWR_EVT="/tmp/menu_pwr_evt"
+ONKEY_PID=""
+
+HALL_FILE=""
+for hf in \
+    /sys/devices/system/wario_hall/wario_hall0/hall_enable \
+    /sys/devices/platform/eink_hall/hall_enable \
+    /sys/devices/system/heisenberg_hall/heisenberg_hall0/hall_enable \
+    /sys/bus/platform/drivers/hall_sensor/rex_hall/hall_enable
+do
+    if [ -w "$hf" ]; then
+        HALL_FILE="$hf"
+        break
+    fi
+done
+
+ONKEY_DEV=""
+for ev in /sys/class/input/event*; do
+    [ -r "$ev/device/name" ] || continue
+    case "$(cat "$ev/device/name" 2>/dev/null)" in
+        *onkey*|*power*|*pwr*)
+            CAND="/dev/input/$(basename "$ev")"
+            if [ -r "$CAND" ]; then
+                ONKEY_DEV="$CAND"
+                break
+            fi
+            ;;
+    esac
+done
+
+set_hall_sensor() {
+    [ -n "$HALL_FILE" ] && [ -w "$HALL_FILE" ] && echo "$1" > "$HALL_FILE" 2>/dev/null
+}
 
 if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
     exit 0
@@ -144,7 +177,13 @@ turn_off_frontlight() {
 
 cleanup() {
     log "Exiting dashboard, restoring stock Kindle UI..."
-    rm -f "$PIDFILE"
+    if [ -n "$ONKEY_PID" ]; then
+        kill "$ONKEY_PID" 2>/dev/null
+        wait "$ONKEY_PID" 2>/dev/null
+        ONKEY_PID=""
+    fi
+    rm -f "$PIDFILE" "$PWR_EVT"
+    set_hall_sensor 1
     lipc-set-prop com.lab126.wifid enable 1 2>/dev/null
     lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
     start lab126_gui 2>/dev/null
@@ -152,9 +191,12 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 sleep 2
-: > "$LOG"
-log "=== Menu Auto started (interval=${SLEEP_SEC}s) ==="
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
+    : > "$LOG"
+fi
+log "=== Menu Auto started (interval=${SLEEP_SEC}s, hall=${HALL_FILE:-none}, onkey=${ONKEY_DEV:-none}) ==="
 
+set_hall_sensor 0
 lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
 stop lab126_gui 2>/dev/null
 sleep 3
@@ -229,25 +271,70 @@ while true; do
     sleep 1
 
     SLEEP_FOR=$(calc_sleep_seconds)
+    EXIT_REQUESTED=0
     if [ -n "$RTC" ]; then
         NOW=$(date +%s)
         WAKE_AT=$((NOW + SLEEP_FOR))
-        echo 0 > "$RTC" 2>/dev/null
-        echo "$WAKE_AT" > "$RTC" 2>/dev/null
-        ALARM_CHECK=$(cat "$RTC" 2>/dev/null)
-        if [ -n "$ALARM_CHECK" ] && [ "$ALARM_CHECK" != "0" ]; then
-            log "Suspending for ${SLEEP_FOR}s until $WAKE_AT (now=$NOW)"
-            sync
-            echo mem > /sys/power/state
-            AFTER=$(date +%s)
-            log "Woke up at $AFTER (planned=$WAKE_AT)"
-            if [ "$AFTER" -lt $((WAKE_AT - 30)) ]; then
-                log "Early wake detected (power button), exiting..."
+        log "Suspending for ${SLEEP_FOR}s until $WAKE_AT (now=$NOW)"
+        while true; do
+            NOW=$(date +%s)
+            REM=$((WAKE_AT - NOW))
+            if [ "$REM" -le 30 ]; then
                 break
             fi
-        else
-            log "RTC alarm verify failed, fallback to sleep ${SLEEP_FOR}s"
-            sleep "$SLEEP_FOR"
+
+            set_hall_sensor 0
+            turn_off_frontlight
+            echo 0 > "$RTC" 2>/dev/null
+            echo "$WAKE_AT" > "$RTC" 2>/dev/null
+            ALARM_CHECK=$(cat "$RTC" 2>/dev/null)
+            if [ -z "$ALARM_CHECK" ] || [ "$ALARM_CHECK" = "0" ]; then
+                log "RTC alarm verify failed, fallback to sleep ${REM}s"
+                sleep "$REM"
+                break
+            fi
+
+            rm -f "$PWR_EVT"
+            ONKEY_PID=""
+            if [ -n "$ONKEY_DEV" ] && [ -r "$ONKEY_DEV" ]; then
+                dd if="$ONKEY_DEV" bs=16 count=1 of="$PWR_EVT" 2>/dev/null &
+                ONKEY_PID=$!
+                sleep 1
+            fi
+
+            sync
+            echo mem > /sys/power/state
+
+            AFTER=$(date +%s)
+            if [ -n "$ONKEY_PID" ]; then
+                sleep 1
+                kill "$ONKEY_PID" 2>/dev/null
+                wait "$ONKEY_PID" 2>/dev/null
+                ONKEY_PID=""
+            fi
+
+            if [ -s "$PWR_EVT" ]; then
+                log "Power button pressed at $AFTER (planned=$WAKE_AT), exiting..."
+                EXIT_REQUESTED=1
+                break
+            fi
+
+            if [ "$AFTER" -ge $((WAKE_AT - 30)) ]; then
+                log "Woke up on schedule at $AFTER (planned=$WAKE_AT)"
+                break
+            fi
+
+            if [ -z "$ONKEY_DEV" ]; then
+                log "Early wake at $AFTER without onkey device (planned=$WAKE_AT), exiting..."
+                EXIT_REQUESTED=1
+                break
+            fi
+
+            log "Ignored non-power early wake at $AFTER (remaining=$((WAKE_AT - AFTER))s), resuming sleep"
+        done
+
+        if [ "$EXIT_REQUESTED" -eq 1 ]; then
+            break
         fi
     else
         sleep "$SLEEP_FOR"
