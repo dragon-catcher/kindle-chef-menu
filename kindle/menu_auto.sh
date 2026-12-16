@@ -22,8 +22,6 @@ TMP_IMG="/tmp/menu_new.png"
 LAST_IMG="/mnt/us/menu_last.png"
 LOG="/mnt/us/menu_auto.log"
 PIDFILE="/tmp/menu_auto.pid"
-PWR_EVT="/tmp/menu_pwr_evt"
-ONKEY_PID=""
 
 HALL_FILE=""
 for hf in \
@@ -36,20 +34,6 @@ do
         HALL_FILE="$hf"
         break
     fi
-done
-
-ONKEY_DEV=""
-for ev in /sys/class/input/event*; do
-    [ -r "$ev/device/name" ] || continue
-    case "$(cat "$ev/device/name" 2>/dev/null)" in
-        *onkey*|*power*|*pwr*)
-            CAND="/dev/input/$(basename "$ev")"
-            if [ -r "$CAND" ]; then
-                ONKEY_DEV="$CAND"
-                break
-            fi
-            ;;
-    esac
 done
 
 set_hall_sensor() {
@@ -177,12 +161,7 @@ turn_off_frontlight() {
 
 cleanup() {
     log "Exiting dashboard, restoring stock Kindle UI..."
-    if [ -n "$ONKEY_PID" ]; then
-        kill "$ONKEY_PID" 2>/dev/null
-        wait "$ONKEY_PID" 2>/dev/null
-        ONKEY_PID=""
-    fi
-    rm -f "$PIDFILE" "$PWR_EVT"
+    rm -f "$PIDFILE"
     set_hall_sensor 1
     lipc-set-prop com.lab126.wifid enable 1 2>/dev/null
     lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
@@ -194,7 +173,7 @@ sleep 2
 if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
     : > "$LOG"
 fi
-log "=== Menu Auto started (interval=${SLEEP_SEC}s, hall=${HALL_FILE:-none}, onkey=${ONKEY_DEV:-none}) ==="
+log "=== Menu Auto started (interval=${SLEEP_SEC}s, hall=${HALL_FILE:-none}) ==="
 
 set_hall_sensor 0
 lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
@@ -294,26 +273,15 @@ while true; do
                 break
             fi
 
-            rm -f "$PWR_EVT"
-            ONKEY_PID=""
-            if [ -n "$ONKEY_DEV" ] && [ -r "$ONKEY_DEV" ]; then
-                dd if="$ONKEY_DEV" bs=16 count=1 of="$PWR_EVT" 2>/dev/null &
-                ONKEY_PID=$!
-                sleep 1
-            fi
-
+            ONKEY_BEFORE=$(dmesg 2>/dev/null | grep "pmic:onkey::wario button online" | tail -n 1)
             sync
             echo mem > /sys/power/state
 
             AFTER=$(date +%s)
-            if [ -n "$ONKEY_PID" ]; then
-                sleep 1
-                kill "$ONKEY_PID" 2>/dev/null
-                wait "$ONKEY_PID" 2>/dev/null
-                ONKEY_PID=""
-            fi
+            sleep 1
+            ONKEY_AFTER=$(dmesg 2>/dev/null | grep "pmic:onkey::wario button online" | tail -n 1)
 
-            if [ -s "$PWR_EVT" ]; then
+            if [ -n "$ONKEY_AFTER" ] && [ "$ONKEY_AFTER" != "$ONKEY_BEFORE" ]; then
                 log "Power button pressed at $AFTER (planned=$WAKE_AT), exiting..."
                 EXIT_REQUESTED=1
                 break
@@ -324,13 +292,8 @@ while true; do
                 break
             fi
 
-            if [ -z "$ONKEY_DEV" ]; then
-                log "Early wake at $AFTER without onkey device (planned=$WAKE_AT), exiting..."
-                EXIT_REQUESTED=1
-                break
-            fi
-
-            log "Ignored non-power early wake at $AFTER (remaining=$((WAKE_AT - AFTER))s), resuming sleep"
+            WAKE_GPIO=$(dmesg 2>/dev/null | grep "gpio4 triggered" | tail -n 1)
+            log "Ignored non-power early wake at $AFTER (remaining=$((WAKE_AT - AFTER))s, ${WAKE_GPIO:-unknown}), resuming sleep"
         done
 
         if [ "$EXIT_REQUESTED" -eq 1 ]; then
