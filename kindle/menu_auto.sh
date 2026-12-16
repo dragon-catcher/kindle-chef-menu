@@ -9,6 +9,7 @@ fi
 
 trap '' HUP
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export TZ="PST8PDT,M3.2.0,M11.1.0"
 
 URL="https://raw.githubusercontent.com/dragon-catcher/kindle-chef-menu/menu-image/latest_menu.png"
 SLEEP_SEC=3600

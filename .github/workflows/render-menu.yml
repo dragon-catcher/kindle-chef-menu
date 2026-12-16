@@ -2,9 +2,9 @@ name: Render Kindle Menu
 
 on:
   schedule:
-    # 每 30 分钟运行一次；跳过太平洋时间全年恒处于 01:00-07:00 的 UTC 09-13 点
-    # 其余边界小时由下方时区检查步骤精确按 America/Los_Angeles (01:00-07:00) 自动适配冬/夏令时
-    - cron: "7,37 0-8,14-23 * * *"
+    # 每小时运行一次（与 Kindle 1 小时唤醒周期匹配，并降低 GitHub 调度限流概率）；
+    # 跳过太平洋时间全年恒处于 01:00-07:00 的 UTC 09-13 点，其余边界小时由下方时区检查自动适配冬/夏令时
+    - cron: "7 0-8,14-23 * * *"
   workflow_dispatch:
   push:
     branches:
