@@ -11,7 +11,7 @@ import csv
 import glob
 import io
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -27,6 +27,14 @@ TITLE_TEXT = "本周菜谱"
 
 # Kindle Paperwhite 3 (7th Gen) 原生竖屏分辨率
 WIDTH, HEIGHT = 1072, 1448
+
+# 海运批次提醒配置：按固定周期（默认 21 天 / 3 周）自动滚算下一次日期
+# 临近 SHIPPING_WARN_DAYS 天（含当天）时以黑底白字加粗高亮提醒
+SHIPPING_SCHEDULES = [
+    {"label": "海普", "anchor": "2027-01-04", "cycle_days": 21},
+    {"label": "海敏", "anchor": "2026-12-26", "cycle_days": 21},
+]
+SHIPPING_WARN_DAYS = 5
 
 FONT_STYLE = "kai"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -219,6 +227,63 @@ def draw_battery_icon(draw, x, y, pct, color=55):
         draw.rectangle([(x + 3, y + 3), (x + 3 + inner_w, y + h - 3)], fill=color)
 
 
+def next_shipping_date(anchor_str, today, cycle_days=21):
+    """按固定周期（默认 21 天）计算今天及之后最近一次海运日期。"""
+    anchor = date.fromisoformat(anchor_str)
+    delta = (today - anchor).days
+    if delta >= 0:
+        cycles = (delta + cycle_days - 1) // cycle_days
+        return anchor + timedelta(days=cycles * cycle_days)
+    # 若锚点在未来超过一个周期，也自动回推到最近的未来日期
+    cycles_back = (-delta) // cycle_days
+    return anchor - timedelta(days=cycles_back * cycle_days)
+
+
+def draw_shipping_footer(draw, today, reg_paths, bold_paths, top_y, bottom_y):
+    """在表格底部绘制即将到来的海运日期标签，临近 5 天内以黑底白字高亮。"""
+    if not SHIPPING_SCHEDULES:
+        return
+
+    font_reg = load_font(reg_paths, 30)
+    font_bold = load_font(bold_paths, 30)
+    pill_h = 50
+    pad_x = 26
+    gap = 36
+    radius = 12
+
+    items = []
+    for cfg in SHIPPING_SCHEDULES:
+        next_dt = next_shipping_date(cfg["anchor"], today, cfg.get("cycle_days", 21))
+        days_left = (next_dt - today).days
+        urgent = days_left <= SHIPPING_WARN_DAYS
+        text = f"{cfg['label']}{next_dt.strftime('%m/%d')}"
+        font = font_bold if urgent else font_reg
+        stroke_w = 1 if urgent else 0
+        bbox = draw.textbbox((0, 0), text, font=font, stroke_width=stroke_w)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        pw = tw + pad_x * 2
+        items.append((text, font, stroke_w, bbox, tw, th, pw, urgent))
+
+    total_w = sum(it[6] for it in items) + gap * (len(items) - 1)
+    cur_x = (WIDTH - total_w) // 2
+    y0 = top_y + (bottom_y - top_y - pill_h) // 2
+    y1 = y0 + pill_h
+
+    for text, font, stroke_w, bbox, tw, th, pw, urgent in items:
+        x0, x1 = cur_x, cur_x + pw
+        if urgent:
+            draw.rounded_rectangle([(x0, y0), (x1, y1)], radius=radius, fill=0, outline=0, width=2)
+            text_fill = 255
+        else:
+            draw.rounded_rectangle([(x0, y0), (x1, y1)], radius=radius, fill=255, outline=165, width=2)
+            text_fill = 80
+
+        tx = x0 + (pw - tw) // 2 - bbox[0]
+        ty = y0 + (pill_h - th) // 2 - bbox[1]
+        draw.text((tx, ty), text, fill=text_fill, font=font, stroke_width=stroke_w)
+        cur_x = x1 + gap
+
+
 def render_menu_png(battery_pct=None, output_path=None, reserve_bat_space=False):
     rows = fetch_menu_rows()
 
@@ -267,11 +332,12 @@ def render_menu_png(battery_pct=None, output_path=None, reserve_bat_space=False)
     meta_w = int(font_meta.getlength(meta_str))
     draw.text((right_cursor - meta_w, meta_y), meta_str, fill=95, font=font_meta)
 
-    # 2. 表格区域尺寸（左/右/下边距均为 40px）
+    # 2. 表格区域尺寸（底部为海运提醒栏预留 96px）
     header_top = top_y + 88
     header_h = 68
     table_top = header_top + header_h
-    row_h = (HEIGHT - table_top - 40) // 7
+    footer_space = 96 if SHIPPING_SCHEDULES else 40
+    row_h = (HEIGHT - table_top - footer_space) // 7
     table_bottom = table_top + row_h * 7
 
     table_w = WIDTH - margin_x * 2
@@ -333,6 +399,9 @@ def render_menu_png(battery_pct=None, output_path=None, reserve_bat_space=False)
     draw.line([(col_x[1], header_top), (col_x[1], table_bottom)], fill=120, width=2)
     draw.line([(col_x[2], header_top), (col_x[2], table_bottom)], fill=120, width=2)
     draw.rectangle([(margin_x, header_top), (WIDTH - margin_x, table_bottom)], outline=0, width=3)
+
+    # 7. 底部海运日期提醒栏（不改动顶部电量叠加坐标）
+    draw_shipping_footer(draw, now.date(), reg_paths, bold_paths, table_bottom, HEIGHT)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
